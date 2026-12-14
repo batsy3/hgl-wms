@@ -13,6 +13,7 @@ import {
   ArrowRight,
   Loader2,
 } from "lucide-react";
+import DocumentUpload from "@/components/DocumentUpload";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -334,6 +335,23 @@ export default function BUVariancePage() {
                             <em className="text-slate-600">{transfer.grns[0].condition_notes}</em>
                           </span>
                         )}
+                      </div>
+                    )}
+
+                    {/* Parcel photos and other GRN attachments */}
+                    {transfer.grns?.[0] && (
+                      <div className="mb-5">
+                        <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider mb-2">
+                          Parcel photos &amp; GRN documents
+                        </p>
+                        <DocumentUpload
+                          transactionType="grn"
+                          transactionId={transfer.grns[0].id}
+                          canDelete={false}
+                          readOnly
+                          showImagePreviews
+                          token={token()}
+                        />
                       </div>
                     )}
 

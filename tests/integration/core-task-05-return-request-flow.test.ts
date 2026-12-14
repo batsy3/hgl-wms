@@ -1,17 +1,43 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockFrom = vi.fn();
 const mockRpc = vi.fn();
 const mockGetUser = vi.fn();
+const mockUpload = vi.fn();
 
 vi.mock("../../lib/supabaseServer", () => ({
   supabaseAdmin: {
     from: mockFrom,
     rpc: mockRpc,
+    storage: { from: () => ({ upload: mockUpload, remove: vi.fn() }) },
     auth: { getUser: vi.fn(), admin: { getUserById: vi.fn() } },
   },
   getUserFromAuthHeader: mockGetUser,
 }));
+
+function returnSubmission(payload: unknown) {
+  const form = new FormData();
+  form.append("payload", JSON.stringify(payload));
+  form.append(
+    "photos",
+    new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "parcel.jpg", { type: "image/jpeg" }),
+  );
+  return new Request("http://localhost/api/return-requests", {
+    method: "POST",
+    headers: { Authorization: "Bearer token" },
+    body: form,
+  });
+}
+
+const PARCEL_PHOTOS = [
+  {
+    storage_path: expect.stringMatching(/^return_request\/parcel-photos\/.+\.jpg$/),
+    file_name: "parcel-photo-1.jpg",
+    file_size: 4,
+    mime_type: "image/jpeg",
+  },
+];
 
 function makeChain(result: unknown) {
   const chain: any = {};
@@ -50,6 +76,7 @@ const FINANCE_MANAGER = {
 describe("core-task-05-return-request-flow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockUpload.mockResolvedValue({ error: null });
   });
 
   it("creates a linked return request against a completed transfer", async () => {
@@ -68,28 +95,25 @@ describe("core-task-05-return-request-flow", () => {
 
     const { POST } = await import("../../app/api/return-requests/route");
     const res = await POST(
-      new Request("http://localhost/api/return-requests", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer token" },
-        body: JSON.stringify({
-          original_transfer_request_id: "tr-001",
-          reason: "Wrong item delivered",
-          notes: "Return to warehouse",
-          items: [{ product_id: "prod-001", quantity_to_return: 2 }],
-        }),
+      returnSubmission({
+        original_transfer_request_id: "tr-001",
+        reason: "Wrong item delivered",
+        notes: "Return to warehouse",
+        items: [{ product_id: "prod-001", quantity_to_return: 2 }],
       }),
     );
 
     const body = await res.json();
     expect(res.status).toBe(201);
     expect(body.reference_number).toMatch(/^RTN-\d{4}-\d{5}$/);
-    expect(mockRpc).toHaveBeenCalledWith("create_return_request_atomic", {
+    expect(mockRpc).toHaveBeenCalledWith("create_return_request_with_photos_atomic", {
       p_actor_id: "unit-user-001",
       p_reference_number: expect.stringMatching(/^RTN-\d{4}-\d{5}$/),
       p_original_transfer_request_id: "tr-001",
       p_reason: "Wrong item delivered",
       p_notes: "Return to warehouse",
       p_items: [{ product_id: "prod-001", quantity_to_return: 2 }],
+      p_photos: PARCEL_PHOTOS,
     });
     expect(notificationChain.insert).toHaveBeenCalledWith([
       expect.objectContaining({
@@ -115,20 +139,16 @@ describe("core-task-05-return-request-flow", () => {
 
     const { POST } = await import("../../app/api/return-requests/route");
     const res = await POST(
-      new Request("http://localhost/api/return-requests", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer token" },
-        body: JSON.stringify({
-          reason: "Expired stock at unit",
-          items: [{ product_id: "prod-002", quantity_to_return: 1 }],
-        }),
+      returnSubmission({
+        reason: "Expired stock at unit",
+        items: [{ product_id: "prod-002", quantity_to_return: 1 }],
       }),
     );
 
     expect(res.status).toBe(201);
     expect(mockFrom).not.toHaveBeenCalledWith("transfer_requests");
     expect(mockRpc).toHaveBeenCalledWith(
-      "create_return_request_atomic",
+      "create_return_request_with_photos_atomic",
       expect.objectContaining({
         p_original_transfer_request_id: null,
         p_reason: "Expired stock at unit",

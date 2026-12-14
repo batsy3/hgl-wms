@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin, getUserFromAuthHeader } from "../../../lib/supabaseServer";
 import { createNotification } from "../../../lib/services/notificationService";
+import {
+  discardRejectedParcelPhotos,
+  readPhotoSubmission,
+  uploadParcelPhotos,
+  type ParcelPhotoRecord,
+} from "../../../lib/services/parcelPhotoService";
 
 interface AtomicReturnResult {
   id: string;
@@ -25,6 +31,10 @@ function statusForRpcError(message: string): number {
  * POST /api/return-requests
  * Unit Staff raises a return of previously received goods back to the warehouse.
  * Requires BU Manager sign-off before the Warehouse Manager can receive and restore stock.
+ *
+ * Body: multipart/form-data
+ *   payload  JSON string: { original_transfer_request_id?, reason, notes?, items }
+ *   photos   1-2 JPEG parcel photos taken with the in-app camera (required)
  */
 export async function POST(req: Request) {
   const user = await getUserFromAuthHeader(req);
@@ -40,8 +50,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "User has no SBU assigned" }, { status: 400 });
   }
 
-  const body = await req.json();
-  const { original_transfer_request_id, reason, notes, items } = body;
+  const submission = await readPhotoSubmission(req);
+  if (!submission.ok) return NextResponse.json({ error: submission.error }, { status: 400 });
+
+  const { original_transfer_request_id, reason, notes, items } = submission.payload as any;
 
   if (!reason?.trim()) {
     return NextResponse.json({ error: "reason is required" }, { status: 400 });
@@ -60,16 +72,30 @@ export async function POST(req: Request) {
 
   const reference_number = generateReturnReference();
 
-  const { data, error: rpcError } = await supabaseAdmin.rpc("create_return_request_atomic", {
+  let photos: ParcelPhotoRecord[];
+  try {
+    photos = await uploadParcelPhotos("return_request", submission.photos);
+  } catch (err) {
+    console.error(err);
+    return NextResponse.json({ error: "Parcel photo upload failed" }, { status: 500 });
+  }
+
+  const {
+    data,
+    error: rpcError,
+    status: rpcStatus,
+  } = await supabaseAdmin.rpc("create_return_request_with_photos_atomic", {
     p_actor_id: user.id,
     p_reference_number: reference_number,
     p_original_transfer_request_id: original_transfer_request_id ?? null,
     p_reason: reason.trim(),
     p_notes: notes?.trim() ?? null,
     p_items: items,
+    p_photos: photos,
   });
 
   if (rpcError) {
+    await discardRejectedParcelPhotos(photos, rpcError, rpcStatus);
     return NextResponse.json(
       { error: rpcError.message },
       { status: statusForRpcError(rpcError.message) },

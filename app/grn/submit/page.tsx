@@ -15,8 +15,11 @@ import {
   ChevronRight,
   ClipboardList,
   Paperclip,
+  Camera,
 } from "lucide-react";
 import DocumentUpload from "@/components/DocumentUpload";
+import ParcelPhotoCapture, { type CapturedParcelPhoto } from "@/components/ParcelPhotoCapture";
+import { PARCEL_PHOTO_MIN } from "@/lib/parcelPhotos";
 
 interface IssuedTransfer {
   id: string;
@@ -47,6 +50,7 @@ export default function SubmitGRNPage() {
   const [grnItems, setGrnItems] = useState<GRNLineItemInput[]>([]);
   const [conditionNotes, setConditionNotes] = useState("");
   const [dateReceived, setDateReceived] = useState(new Date().toISOString().split("T")[0]);
+  const [parcelPhotos, setParcelPhotos] = useState<CapturedParcelPhoto[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -94,6 +98,7 @@ export default function SubmitGRNPage() {
         variance_notes: "",
       })),
     );
+    setParcelPhotos([]);
     setError(null);
     setSuccess(null);
   }
@@ -104,23 +109,31 @@ export default function SubmitGRNPage() {
 
   async function submitGRN() {
     if (!selectedId) return;
+    if (parcelPhotos.length < PARCEL_PHOTO_MIN) {
+      setError("Take at least one parcel photo with the camera before completing the GRN.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     setSuccess(null);
     try {
       const token = localStorage.getItem("access_token");
-      const res = await fetch("/api/grns", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      const form = new FormData();
+      form.append(
+        "payload",
+        JSON.stringify({
           transfer_request_id: selectedId,
           date_received: dateReceived,
           condition_notes: conditionNotes || undefined,
           items: grnItems,
         }),
+      );
+      parcelPhotos.forEach((photo) => form.append("photos", photo.file, photo.file.name));
+
+      const res = await fetch("/api/grns", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "GRN submission failed");
@@ -136,6 +149,7 @@ export default function SubmitGRNPage() {
       }
       setSelectedId(null);
       setGrnItems([]);
+      setParcelPhotos([]);
       setTransfers((prev) => prev.filter((t) => t.id !== selectedId));
     } catch (err: any) {
       setError(err.message || "GRN submission failed. Please try again.");
@@ -192,8 +206,8 @@ export default function SubmitGRNPage() {
             </div>
             <div className="p-6">
               <p className="text-xs text-slate-500 mb-4">
-                Optionally attach the signed delivery note, condition report, or any supporting
-                documents for this GRN.
+                Your parcel photos are saved with this GRN. Optionally attach the signed delivery
+                note, condition report, or any supporting documents.
               </p>
               <DocumentUpload
                 transactionType="grn"
@@ -369,6 +383,21 @@ export default function SubmitGRNPage() {
                       ))}
                     </div>
                   </div>
+
+                  {/* Parcel Photos Card */}
+                  <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6">
+                    <div className="flex items-center gap-2 mb-4">
+                      <Camera className="w-5 h-5 text-primary" />
+                      <h2 className="text-sm font-extrabold text-[#1E293B] uppercase tracking-wider">
+                        Parcel Photos <span className="text-rose-500">*</span>
+                      </h2>
+                    </div>
+                    <ParcelPhotoCapture
+                      photos={parcelPhotos}
+                      onChange={setParcelPhotos}
+                      disabled={submitting}
+                    />
+                  </div>
                 </div>
 
                 {/* Metadata & Controls Card */}
@@ -413,16 +442,22 @@ export default function SubmitGRNPage() {
                     <div className="flex flex-col gap-2 pt-4 border-t border-slate-100">
                       <button
                         onClick={submitGRN}
-                        disabled={submitting}
-                        className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black rounded-lg transition shadow-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer"
+                        disabled={submitting || parcelPhotos.length < PARCEL_PHOTO_MIN}
+                        className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-black rounded-lg transition shadow-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <CheckCircle className="w-4 h-4" />
                         {submitting ? "Verifying..." : "Verify & Complete GRN"}
                       </button>
+                      {parcelPhotos.length < PARCEL_PHOTO_MIN && (
+                        <p className="text-[11px] text-amber-700 font-semibold leading-normal">
+                          Take at least one parcel photo to complete this GRN.
+                        </p>
+                      )}
                       <button
                         onClick={() => {
                           setSelectedId(null);
                           setGrnItems([]);
+                          setParcelPhotos([]);
                         }}
                         className="w-full py-2.5 px-4 bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-bold rounded-lg transition uppercase tracking-wider flex items-center justify-center gap-1 cursor-pointer"
                       >

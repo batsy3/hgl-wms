@@ -14,6 +14,7 @@ import {
   TrendingDown,
   Loader2,
 } from "lucide-react";
+import DocumentUpload from "@/components/DocumentUpload";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -250,6 +251,21 @@ export default function AdminVarianceRegistryPage() {
                           <strong>GRN Condition:</strong> {grn.condition_notes}
                         </p>
                       )}
+
+                      {/* Parcel photos and other GRN attachments */}
+                      <div className="mb-4">
+                        <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider mb-2">
+                          Parcel photos &amp; GRN documents
+                        </p>
+                        <DocumentUpload
+                          transactionType="grn"
+                          transactionId={grn.id}
+                          canDelete={false}
+                          readOnly
+                          showImagePreviews
+                          token={token()}
+                        />
+                      </div>
 
                       <div className="overflow-x-auto rounded-lg border border-slate-100">
                         <table className="w-full text-sm">

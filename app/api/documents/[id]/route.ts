@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin, getUserFromAuthHeader } from "../../../../lib/supabaseServer";
+import { DOCUMENTS_BUCKET } from "../../../../lib/documents";
+import { isParcelPhotoLabel } from "../../../../lib/parcelPhotos";
 
-const BUCKET = "wms-documents";
+const BUCKET = DOCUMENTS_BUCKET;
 
 // Statuses in which a document may still be deleted by the uploader.
 // Once a transaction moves past these stages it is considered finalised.
@@ -49,7 +51,7 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     // Fetch the document record
     const { data: doc, error: fetchError } = await supabaseAdmin
       .from("transaction_documents")
-      .select("id, storage_path, uploaded_by, transaction_type, transaction_id")
+      .select("id, storage_path, uploaded_by, transaction_type, transaction_id, document_label")
       .eq("id", id)
       .single();
 
@@ -60,6 +62,11 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     // Only the original uploader may delete
     if ((doc as any).uploaded_by !== user.id) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    // Parcel photos are mandatory evidence for the GRN / return they belong to
+    if (isParcelPhotoLabel((doc as any).document_label)) {
+      return NextResponse.json({ error: "Parcel photos cannot be deleted" }, { status: 403 });
     }
 
     const { transaction_type, transaction_id } = doc as any;

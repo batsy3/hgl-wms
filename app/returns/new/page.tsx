@@ -12,8 +12,11 @@ import {
   Info,
   ClipboardList,
   Paperclip,
+  Camera,
 } from "lucide-react";
 import DocumentUpload from "@/components/DocumentUpload";
+import ParcelPhotoCapture, { type CapturedParcelPhoto } from "@/components/ParcelPhotoCapture";
+import { PARCEL_PHOTO_MIN } from "@/lib/parcelPhotos";
 
 interface CompletedTransfer {
   id: string;
@@ -43,6 +46,7 @@ export default function NewReturnPage() {
   const [lineItems, setLineItems] = useState<ReturnLineItem[]>([]);
   const [reason, setReason] = useState("");
   const [notes, setNotes] = useState("");
+  const [parcelPhotos, setParcelPhotos] = useState<CapturedParcelPhoto[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -91,6 +95,7 @@ export default function NewReturnPage() {
         quantity_to_return: 0,
       })),
     );
+    setParcelPhotos([]);
     setError(null);
     setSuccess(null);
   }
@@ -117,14 +122,18 @@ export default function NewReturnPage() {
       setError("At least one item must have a return quantity greater than 0.");
       return;
     }
+    if (parcelPhotos.length < PARCEL_PHOTO_MIN) {
+      setError("Take at least one parcel photo with the camera before submitting the return.");
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch("/api/return-requests", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token()}` },
-        body: JSON.stringify({
+      const form = new FormData();
+      form.append(
+        "payload",
+        JSON.stringify({
           original_transfer_request_id: selectedTransfer.id,
           reason: reason.trim(),
           notes: notes.trim() || undefined,
@@ -133,6 +142,13 @@ export default function NewReturnPage() {
             quantity_to_return: l.quantity_to_return,
           })),
         }),
+      );
+      parcelPhotos.forEach((photo) => form.append("photos", photo.file, photo.file.name));
+
+      const res = await fetch("/api/return-requests", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token()}` },
+        body: form,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Submission failed");
@@ -146,6 +162,7 @@ export default function NewReturnPage() {
       setLineItems([]);
       setReason("");
       setNotes("");
+      setParcelPhotos([]);
     } catch (err: any) {
       setError(err.message || "Submission failed. Please try again.");
     } finally {
@@ -201,7 +218,8 @@ export default function NewReturnPage() {
             </div>
             <div className="p-6">
               <p className="text-xs text-slate-500 mb-4">
-                Optionally attach a return note, photos of items, or any other supporting documents.
+                Your parcel photos are saved with this return. Optionally attach a return note or
+                any other supporting documents.
               </p>
               <DocumentUpload
                 transactionType="return_request"
@@ -286,7 +304,10 @@ export default function NewReturnPage() {
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setSelectedTransfer(null)}
+                onClick={() => {
+                  setSelectedTransfer(null);
+                  setParcelPhotos([]);
+                }}
                 className="flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-primary transition"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -371,10 +392,30 @@ export default function NewReturnPage() {
               </div>
             </div>
 
-            <div className="flex justify-end">
+            {/* Parcel photos */}
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6">
+              <div className="flex items-center gap-2 mb-4">
+                <Camera className="w-5 h-5 text-primary" />
+                <h2 className="text-sm font-extrabold text-[#1E293B] uppercase tracking-wider">
+                  Parcel Photos <span className="text-rose-500">*</span>
+                </h2>
+              </div>
+              <ParcelPhotoCapture
+                photos={parcelPhotos}
+                onChange={setParcelPhotos}
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="flex flex-col items-end gap-2">
+              {parcelPhotos.length < PARCEL_PHOTO_MIN && (
+                <p className="text-[11px] text-amber-700 font-semibold leading-normal">
+                  Take at least one parcel photo to submit this return.
+                </p>
+              )}
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || parcelPhotos.length < PARCEL_PHOTO_MIN}
                 className="bg-primary text-white font-extrabold text-sm px-8 py-3 rounded-xl hover:bg-primary/90 transition disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
               >
                 {submitting ? (

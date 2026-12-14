@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin, getUserFromAuthHeader } from "../../../lib/supabaseServer";
 import { createNotification } from "../../../lib/services/notificationService";
+import {
+  discardRejectedParcelPhotos,
+  readPhotoSubmission,
+  uploadParcelPhotos,
+} from "../../../lib/services/parcelPhotoService";
 
 interface AtomicGrnResult {
   grn_id: string;
@@ -17,6 +22,10 @@ function statusForRpcError(message: string): number {
   return 500;
 }
 
+// POST /api/grns
+// Body: multipart/form-data
+//   payload  JSON string: { transfer_request_id, date_received?, condition_notes?, items }
+//   photos   1-2 JPEG parcel photos taken with the in-app camera (required)
 export async function POST(req: Request) {
   try {
     const user = await getUserFromAuthHeader(req);
@@ -25,21 +34,32 @@ export async function POST(req: Request) {
     const role = (user.user_metadata as any)?.role || "";
     if (role !== "UNIT_STAFF") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-    const body = await req.json();
-    const { transfer_request_id, date_received, items, condition_notes } = body;
+    const submission = await readPhotoSubmission(req);
+    if (!submission.ok) return NextResponse.json({ error: submission.error }, { status: 400 });
+
+    const { transfer_request_id, date_received, items, condition_notes } =
+      submission.payload as any;
 
     if (!Array.isArray(items) || items.length === 0)
       return NextResponse.json({ error: "No items" }, { status: 400 });
 
-    const { data, error: rpcError } = await supabaseAdmin.rpc("submit_grn_atomic", {
+    const photos = await uploadParcelPhotos("grn", submission.photos);
+
+    const {
+      data,
+      error: rpcError,
+      status: rpcStatus,
+    } = await supabaseAdmin.rpc("submit_grn_with_photos_atomic", {
       p_actor_id: user.id,
       p_transfer_request_id: transfer_request_id,
       p_date_received: date_received ?? null,
       p_condition_notes: condition_notes ?? null,
       p_items: items,
+      p_photos: photos,
     });
 
     if (rpcError) {
+      await discardRejectedParcelPhotos(photos, rpcError, rpcStatus);
       return NextResponse.json(
         { error: rpcError.message },
         { status: statusForRpcError(rpcError.message) },

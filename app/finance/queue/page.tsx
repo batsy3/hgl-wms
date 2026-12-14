@@ -606,6 +606,9 @@ export default function FinanceQueuePage() {
                     const isExpanded = expandedProposals.has(p.id);
                     const isActioning = proposalActionLoading === p.id;
                     const tr = p.transfer_requests;
+                    const proposalGrnId: string | undefined = Array.isArray(p.grns)
+                      ? p.grns[0]?.id
+                      : p.grns?.id;
                     return (
                       <div
                         key={p.id}
@@ -655,6 +658,28 @@ export default function FinanceQueuePage() {
                             {p.proposal_notes && (
                               <div className="bg-amber-50/60 p-3 rounded-lg border border-amber-100 text-[11px] text-amber-900 font-medium leading-relaxed">
                                 <strong>Proposal note:</strong> {p.proposal_notes}
+                              </div>
+                            )}
+
+                            {/* Parcel photos and other GRN attachments (read-only) */}
+                            {proposalGrnId && (
+                              <div className="flex flex-col gap-1.5">
+                                <h4 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
+                                  <Paperclip className="w-3 h-3" /> Parcel Photos &amp; GRN
+                                  Documents
+                                </h4>
+                                <DocumentUpload
+                                  transactionType="grn"
+                                  transactionId={proposalGrnId}
+                                  canDelete={false}
+                                  readOnly
+                                  showImagePreviews
+                                  token={
+                                    typeof window !== "undefined"
+                                      ? (localStorage.getItem("access_token") ?? "")
+                                      : ""
+                                  }
+                                />
                               </div>
                             )}
 
