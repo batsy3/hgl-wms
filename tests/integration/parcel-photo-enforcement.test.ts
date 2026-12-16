@@ -179,7 +179,10 @@ describe("parcel photo enforcement", () => {
   it("reports mismatched unit line items as a bad request and removes the uploaded photo", async () => {
     mockRpc.mockResolvedValue({
       data: null,
-      error: { message: "submitted line items do not match this unit's transfer lines", code: "P0001" },
+      error: {
+        message: "submitted line items do not match this unit's transfer lines",
+        code: "P0001",
+      },
       status: 400,
     });
 
@@ -210,17 +213,26 @@ describe("parcel photo enforcement", () => {
   });
 
   it("keeps the uploaded photos when the outcome of the submission is unknown", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockRpc.mockResolvedValue({
       data: null,
       error: { message: "TypeError: fetch failed", code: "" },
       status: 0,
     });
 
-    const { POST } = await import("../../app/api/grns/route");
-    const res = await POST(submission("/api/grns", GRN_PAYLOAD, [jpeg()]));
+    try {
+      const { POST } = await import("../../app/api/grns/route");
+      const res = await POST(submission("/api/grns", GRN_PAYLOAD, [jpeg()]));
 
-    expect(res.status).toBe(500);
-    expect(mockRemove).not.toHaveBeenCalled();
+      expect(res.status).toBe(500);
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).toHaveBeenCalledExactlyOnceWith(
+        "Submission outcome unknown; keeping uploaded parcel photos:",
+        [mockUpload.mock.calls[0][0]],
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 
   it("rejects a return request that has no parcel photos", async () => {
