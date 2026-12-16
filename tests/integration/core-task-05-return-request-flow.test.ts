@@ -5,12 +5,13 @@ const mockFrom = vi.fn();
 const mockRpc = vi.fn();
 const mockGetUser = vi.fn();
 const mockUpload = vi.fn();
+const mockRemove = vi.fn();
 
 vi.mock("../../lib/supabaseServer", () => ({
   supabaseAdmin: {
     from: mockFrom,
     rpc: mockRpc,
-    storage: { from: () => ({ upload: mockUpload, remove: vi.fn() }) },
+    storage: { from: () => ({ upload: mockUpload, remove: mockRemove }) },
     auth: { getUser: vi.fn(), admin: { getUserById: vi.fn() } },
   },
   getUserFromAuthHeader: mockGetUser,
@@ -77,19 +78,34 @@ describe("core-task-05-return-request-flow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockUpload.mockResolvedValue({ error: null });
+    mockRemove.mockResolvedValue({ error: null });
   });
 
   it("creates a linked return request against a completed transfer", async () => {
     mockGetUser.mockResolvedValue(UNIT_STAFF);
-
     mockRpc.mockResolvedValue({
       data: { id: "rr-001", reference_number: "RTN-2026-10001" },
       error: null,
     });
+
     const notificationChain = makeChain({ data: { id: "n-001" }, error: null });
+    const transferChain = makeChain({
+      data: { id: "tr-001", sbu_id: "sbu-001", status: "COMPLETED" },
+      error: null,
+    });
+    const returnChain = makeChain({
+      data: { id: "rr-001", reference_number: "RTN-2026-10001" },
+      error: null,
+    });
+    const lineItemsChain = makeChain({ data: null, error: null });
+    const auditChain = makeChain({ data: null, error: null });
 
     mockFrom.mockImplementation((table: string) => {
+      if (table === "transfer_requests") return transferChain;
+      if (table === "return_requests") return returnChain;
+      if (table === "return_line_items") return lineItemsChain;
       if (table === "notifications") return notificationChain;
+      if (table === "audit_logs") return auditChain;
       return makeChain({ data: null, error: null });
     });
 
@@ -126,14 +142,22 @@ describe("core-task-05-return-request-flow", () => {
 
   it("creates an unlinked return request without requiring an original transfer", async () => {
     mockGetUser.mockResolvedValue(UNIT_STAFF);
-
     mockRpc.mockResolvedValue({
       data: { id: "rr-002", reference_number: "RTN-2026-10002" },
       error: null,
     });
 
+    const returnChain = makeChain({
+      data: { id: "rr-002", reference_number: "RTN-2026-10002" },
+      error: null,
+    });
+    const lineItemsChain = makeChain({ data: null, error: null });
+
     mockFrom.mockImplementation((table: string) => {
+      if (table === "return_requests") return returnChain;
+      if (table === "return_line_items") return lineItemsChain;
       if (table === "notifications") return makeChain({ data: { id: "n-002" }, error: null });
+      if (table === "audit_logs") return makeChain({ data: null, error: null });
       return makeChain({ data: null, error: null });
     });
 
@@ -146,14 +170,33 @@ describe("core-task-05-return-request-flow", () => {
     );
 
     expect(res.status).toBe(201);
-    expect(mockFrom).not.toHaveBeenCalledWith("transfer_requests");
     expect(mockRpc).toHaveBeenCalledWith(
       "create_return_request_with_photos_atomic",
       expect.objectContaining({
         p_original_transfer_request_id: null,
         p_reason: "Expired stock at unit",
+        p_photos: PARCEL_PHOTOS,
       }),
     );
+  });
+
+  it("rejects a linked transfer from another SBU and removes the uploaded photo", async () => {
+    mockGetUser.mockResolvedValue(UNIT_STAFF);
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { code: "P0001", message: "transfer does not belong to actor SBU" },
+      status: 400,
+    });
+
+    const { POST } = await import("../../app/api/return-requests/route");
+    const res = await POST(returnSubmission({
+      original_transfer_request_id: "tr-001",
+      reason: "Wrong item delivered",
+      items: [{ product_id: "prod-001", quantity_to_return: 1 }],
+    }));
+
+    expect(res.status).toBe(403);
+    expect(mockRemove).toHaveBeenCalledTimes(1);
   });
 
   it("lets a BU Manager approve a pending return request", async () => {

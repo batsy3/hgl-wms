@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin, getUserFromAuthHeader } from "../../../../lib/supabaseServer";
 import { createNotification } from "../../../../lib/services/notificationService";
+import { buildIntraTransferNotificationMessage } from "../../../../lib/notifications/messages";
 
 function generateIntraTransferReference(): string {
   const year = new Date().getFullYear();
@@ -91,19 +92,21 @@ export async function POST(req: Request) {
 
   // Notify Finance Manager to review the pending transfer
   try {
-    const { data: prod } = await supabaseAdmin
-      .from("products")
-      .select("name, sku")
-      .eq("id", product_id)
-      .single();
-    const productLabel = prod ? `${(prod as any).name} (${(prod as any).sku})` : "product";
+    const message = await buildIntraTransferNotificationMessage({
+      transferId,
+      headline: `Intra-warehouse transfer ${reference_number} requires your approval`,
+      actorId: user.id,
+      actorLabel: "Raised by",
+      notes,
+    });
 
     await createNotification({
       user_role: "FINANCE_MANAGER",
       type: "intra_transfer_pending_approval",
-      message: `Intra-warehouse transfer ${reference_number}: ${qty} of ${productLabel} requires your approval`,
+      message,
       related_entity_id: transferId,
       dispatchChannels: true,
+      actionUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/finance/queue`,
     });
   } catch (e) {
     console.error("intra-transfer notify failed", e);
@@ -137,7 +140,7 @@ export async function GET(req: Request) {
     .select(
       `id, reference_number, product_id, quantity, from_sbu_id, to_sbu_id,
        transfer_date, status, notes, transferred_by, created_at, updated_at,
-       products ( id, name, sku, unit_of_measure ),
+       products ( id, name, sku, unit_of_measure, unit_cost ),
        to_sbu:sbus!intra_warehouse_transfers_to_sbu_id_fkey ( id, name, code ),
        from_sbu:sbus!intra_warehouse_transfers_from_sbu_id_fkey ( id, name, code )`,
     )

@@ -54,6 +54,27 @@ describe("parcel photo enforcement", () => {
     mockRemove.mockResolvedValue({ error: null });
   });
 
+  it("keeps the incoming GRN history endpoint scoped to the signed-in staff member", async () => {
+    const chain = {
+      select: vi.fn(),
+      order: vi.fn(),
+      eq: vi.fn(),
+      then: (resolve: (value: { data: unknown[]; error: null }) => void) =>
+        Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+    chain.select.mockReturnValue(chain);
+    chain.order.mockReturnValue(chain);
+    chain.eq.mockReturnValue(chain);
+    mockFrom.mockReturnValue(chain);
+    const { GET } = await import("../../app/api/grns/route");
+
+    const res = await GET(new Request("http://localhost/api/grns?mine=true"));
+
+    expect(res.status).toBe(200);
+    expect(mockFrom).toHaveBeenCalledWith("grns");
+    expect(chain.eq).toHaveBeenCalledWith("received_by", UNIT_STAFF.id);
+  });
+
   it("rejects a GRN that has no parcel photos without touching storage or the database", async () => {
     const { POST } = await import("../../app/api/grns/route");
 
@@ -116,6 +137,57 @@ describe("parcel photo enforcement", () => {
         mime_type: "image/jpeg",
       })),
     });
+  });
+
+  it("returns a partial receipt status while other destination units are outstanding", async () => {
+    mockRpc.mockResolvedValue({
+      data: {
+        grn_id: "grn-001",
+        status: "PARTIALLY_RECEIVED",
+        has_variance: false,
+        proposal_id: null,
+      },
+      error: null,
+      status: 200,
+    });
+
+    const { POST } = await import("../../app/api/grns/route");
+    const res = await POST(submission("/api/grns", GRN_PAYLOAD, [jpeg()]));
+
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ grnId: "grn-001", status: "PARTIALLY_RECEIVED" });
+    expect(mockRpc).toHaveBeenCalledWith(
+      "submit_grn_with_photos_atomic",
+      expect.objectContaining({ p_actor_id: UNIT_STAFF.id, p_photos: expect.any(Array) }),
+    );
+  });
+
+  it("reports an already-received unit as a conflict and removes its uploaded photo", async () => {
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { message: "your unit has already submitted a GRN", code: "P0001" },
+      status: 400,
+    });
+
+    const { POST } = await import("../../app/api/grns/route");
+    const res = await POST(submission("/api/grns", GRN_PAYLOAD, [jpeg()]));
+
+    expect(res.status).toBe(409);
+    expect(mockRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports mismatched unit line items as a bad request and removes the uploaded photo", async () => {
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { message: "submitted line items do not match this unit's transfer lines", code: "P0001" },
+      status: 400,
+    });
+
+    const { POST } = await import("../../app/api/grns/route");
+    const res = await POST(submission("/api/grns", GRN_PAYLOAD, [jpeg()]));
+
+    expect(res.status).toBe(400);
+    expect(mockRemove).toHaveBeenCalledTimes(1);
   });
 
   it("removes the uploaded photos when the database rejects the GRN", async () => {

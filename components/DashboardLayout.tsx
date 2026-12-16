@@ -32,8 +32,15 @@ import {
   TrendingDown,
   ShoppingCart,
   Truck,
+  ShieldCheck,
+  UserPlus,
+  ChevronDown,
+  Check,
+  Upload,
+  BarChart3,
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import { routeForRole, type UserRole } from "@/lib/models/user";
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -51,6 +58,27 @@ interface HeaderNotification {
   link?: string | null;
 }
 
+interface AuthSessionProfile {
+  full_name: string | null;
+  role: string;
+  sbu_id: string | null;
+  sbu_name: string | null;
+  licensed: boolean;
+  license_type: string | null;
+  license_expires_at: string | null;
+}
+
+interface RoleContextOption {
+  id: string;
+  role: string;
+  sbu_id: string | null;
+  sbu_name: string | null;
+  unit_id: string | null;
+  unit_name: string | null;
+  is_active: boolean;
+  is_current: boolean;
+}
+
 export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -63,6 +91,10 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const [notifications, setNotifications] = useState<HeaderNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
+  const [contexts, setContexts] = useState<RoleContextOption[]>([]);
+  const [contextSwitcherOpen, setContextSwitcherOpen] = useState(false);
+  const [switchingContext, setSwitchingContext] = useState(false);
+  const contextSwitcherRef = useRef<HTMLDivElement>(null);
   const [supportOpen, setSupportOpen] = useState(false);
   const [supportName, setSupportName] = useState("");
   const [supportIssue, setSupportIssue] = useState("");
@@ -156,7 +188,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     });
 
     // Verify session is still valid on mount
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    supabase.auth.getSession().then(async ({ data: { session } }) => {
       if (
         !session &&
         localStorage.getItem("access_token") &&
@@ -166,6 +198,44 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         localStorage.clear();
         router.push("/");
         return;
+      }
+
+      const token = localStorage.getItem("access_token");
+      if (token) {
+        const profileResponse = await fetch("/api/auth/session", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!profileResponse.ok) {
+          await supabase.auth.signOut();
+          localStorage.clear();
+          router.push("/");
+          return;
+        }
+
+        const profile = (await profileResponse.json()) as AuthSessionProfile;
+        localStorage.setItem("user_role", profile.role);
+        localStorage.setItem("user_name", profile.full_name || "User Account");
+        localStorage.setItem("user_sbu", profile.sbu_name || "Assigned SBU");
+        localStorage.setItem("user_sbu_id", profile.sbu_id ?? "");
+        localStorage.setItem("user_licensed", String(profile.licensed));
+        if (profile.license_type) localStorage.setItem("user_license_type", profile.license_type);
+        if (profile.license_expires_at) {
+          localStorage.setItem("user_license_expires_at", profile.license_expires_at);
+        }
+
+        // Fetch the user's full set of role/SBU assignments so we can offer a
+        // context switcher when they hold more than one (e.g. BU Manager in one
+        // SBU and Unit Staff in another).
+        try {
+          const assignmentsRes = await fetch("/api/auth/assignments", {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (assignmentsRes.ok) {
+            setContexts(await assignmentsRes.json());
+          }
+        } catch {
+          // Non-critical: the switcher simply won't be shown.
+        }
       }
 
       // Read cached metadata or session
@@ -180,7 +250,6 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       // Dynamic unread count
       fetchNotifications();
 
-      const token = localStorage.getItem("access_token");
       if (!token && pathname !== "/" && pathname !== "/forgot-password") {
         localStorage.clear();
         router.push("/");
@@ -198,10 +267,33 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       if (avatarRef.current && !avatarRef.current.contains(e.target as Node)) {
         setAvatarMenuOpen(false);
       }
+      if (contextSwitcherRef.current && !contextSwitcherRef.current.contains(e.target as Node)) {
+        setContextSwitcherOpen(false);
+      }
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
+
+  async function handleSwitchContext(assignmentId: string) {
+    setSwitchingContext(true);
+    try {
+      const token = localStorage.getItem("access_token");
+      const res = await fetch("/api/auth/assignments/active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ assignment_id: assignmentId }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.error);
+      // Navigate to the new role's dashboard (full reload so every page refetches under the new context).
+      const target = contexts.find((c) => c.id === assignmentId);
+      const destination = target ? routeForRole(target.role as UserRole) : pathname;
+      window.location.assign(destination);
+    } catch {
+      setSwitchingContext(false);
+      setContextSwitcherOpen(false);
+    }
+  }
 
   async function handleLogout() {
     await supabase.auth.signOut();
@@ -267,6 +359,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         return [
           { href: "/admin", label: "Admin Panel", icon: Grid },
           { href: "/admin/users", label: "User Management", icon: Users },
+          { href: "/admin/licenses", label: "Licence Management", icon: ShieldCheck },
           { href: "/admin/sbus", label: "SBU Registry", icon: Building },
           { href: "/admin/products", label: "Product Catalogue", icon: Layers },
           { href: "/admin/settings", label: "Global Settings", icon: Settings },
@@ -276,6 +369,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           { href: "/admin/damage", label: "Damage Ledger", icon: Flame },
           { href: "/admin/expiry", label: "Expiry Ledger", icon: AlertTriangle },
           { href: "/admin/purchase-requests", label: "Internal Control", icon: ShoppingCart },
+          { href: "/reports/quantity-issued", label: "Quantity Issued Report", icon: BarChart3 },
         ];
       case "BU_MANAGER":
         return [
@@ -284,9 +378,11 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           { href: "/bu/queue", label: "BU Approval Queue", icon: ClipboardList },
           { href: "/requests/units", label: "Units & Staff", icon: Users },
           { href: "/returns/approvals", label: "Returns Approval", icon: ClipboardCheck },
-          { href: "/variance", label: "Variance Decisions", icon: AlertTriangle },
           { href: "/bu/stock", label: "My Stock", icon: Layers },
+          { href: "/bu/sales/import", label: "Record Sales", icon: Upload },
+          { href: "/reports/quantity-issued", label: "Quantity Issued Report", icon: BarChart3 },
           { href: "/purchase-requests", label: "Purchase Requests", icon: ShoppingCart },
+          { href: "/users/request", label: "Request New User", icon: UserPlus },
         ];
       case "WAREHOUSE_MANAGER":
         return [
@@ -300,13 +396,17 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           { href: "/admin/products", label: "Product Catalogue", icon: Layers },
           { href: "/admin/damage", label: "Damage Ledger", icon: Flame },
           { href: "/admin/expiry", label: "Expiry Ledger", icon: AlertTriangle },
+          { href: "/users/request", label: "Request New User", icon: UserPlus },
         ];
       case "FINANCE_MANAGER":
         return [
           { href: "/finance/queue", label: "Pending Approvals", icon: ClipboardList },
+          { href: "/finance/history", label: "Approval History", icon: History },
           { href: "/finance/catalogue", label: "Catalogue", icon: Layers },
+          { href: "/reports/quantity-issued", label: "Quantity Issued Report", icon: BarChart3 },
           { href: "/admin/damage", label: "Damage Ledger", icon: Flame },
           { href: "/admin/expiry", label: "Expiry Ledger", icon: AlertTriangle },
+          { href: "/users/request", label: "Request New User", icon: UserPlus },
         ];
       default: // UNIT_STAFF
         return [
@@ -316,6 +416,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           { href: "/returns", label: "My Returns", icon: RotateCcw },
           { href: "/returns/new", label: "New Return", icon: Plus },
           { href: "/bu/stock", label: "My Stock", icon: Layers },
+          { href: "/users/request", label: "Request New User", icon: UserPlus },
         ];
     }
   };
@@ -324,14 +425,26 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-primary"></div>
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-5">
+        <div className="flex items-center gap-2.5">
+          <Warehouse className="text-teal-600 w-8 h-8" />
+          <span className="font-extrabold text-2xl tracking-tight text-[#1E293B] uppercase">
+            Harvest WMS
+          </span>
+        </div>
+        <div className="relative h-9 w-9">
+          <div className="absolute inset-0 rounded-full border-2 border-slate-200"></div>
+          <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-primary animate-spin"></div>
+        </div>
+        <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+          Loading your workspace…
+        </p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex bg-surface">
+    <div className="min-h-screen flex bg-surface overflow-x-hidden">
       {/* Desktop Sidebar */}
       <aside className="fixed inset-y-0 left-0 w-[260px] bg-[#1E293B] text-slate-100 flex flex-col z-30 hidden lg:flex">
         {/* Brand identity */}
@@ -343,7 +456,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 py-6 flex flex-col gap-1 overflow-y-auto">
+        <nav className="no-scrollbar flex-1 py-6 flex flex-col gap-1 overflow-y-auto">
           {menuItems.map((item) => {
             const Icon = item.icon;
             const isActive = pathname === item.href;
@@ -366,7 +479,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       </aside>
 
       {/* Main content wrapper */}
-      <div className="flex-1 flex flex-col lg:pl-[260px] relative">
+      <div className="flex-1 min-w-0 flex flex-col lg:pl-[260px] relative">
         {/* TopAppBar */}
         <header className="sticky top-0 z-40 w-full h-16 px-6 bg-surface-container-lowest border-b border-outline-variant flex justify-between items-center shadow-sm">
           <div className="flex items-center gap-4">
@@ -376,7 +489,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             >
               <Menu className="w-6 h-6" />
             </button>
-            <h2 className="font-bold text-lg md:text-xl text-on-surface">
+            <h2 className="font-bold text-lg md:text-base text-on-surface">
               Good Day, {userName.split(" ")[0]}
             </h2>
             <div className="h-6 w-px bg-outline-variant hidden sm:block"></div>
@@ -384,6 +497,52 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               <Building className="w-4 h-4 text-primary" />
               {sbuName}
             </div>
+            {contexts.length > 1 && (
+              <div className="relative" ref={contextSwitcherRef}>
+                <button
+                  type="button"
+                  onClick={() => setContextSwitcherOpen((v) => !v)}
+                  disabled={switchingContext}
+                  className="flex items-center gap-1.5 text-[11px] md:text-xs font-bold text-primary border border-primary/30 bg-primary/5 hover:bg-primary/10 px-3 py-1 rounded-full transition-colors disabled:opacity-50"
+                >
+                  {userRole.replace("_", " ")} · {sbuName}
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+                {contextSwitcherOpen && (
+                  <div className="absolute left-0 top-9 w-72 bg-white border border-outline-variant rounded-xl shadow-lg z-50 overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">
+                        Switch working context
+                      </p>
+                    </div>
+                    <div className="py-1 max-h-72 overflow-y-auto">
+                      {contexts
+                        .filter((c) => c.is_active)
+                        .map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => handleSwitchContext(c.id)}
+                            disabled={switchingContext}
+                            className="w-full flex items-center justify-between gap-2 px-4 py-2.5 text-left text-xs hover:bg-slate-50 transition-colors disabled:opacity-50"
+                          >
+                            <span className="flex flex-col">
+                              <span className="font-bold text-slate-700">
+                                {c.role.replace("_", " ")}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-semibold">
+                                {c.sbu_name ?? "Independent"}
+                                {c.unit_name ? ` · ${c.unit_name}` : ""}
+                              </span>
+                            </span>
+                            {c.is_current && <Check className="w-4 h-4 text-primary shrink-0" />}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-3 md:gap-5">
@@ -391,7 +550,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             <div className="flex items-center gap-1.5 relative">
               <button
                 onClick={() => setNotificationsOpen(!notificationsOpen)}
-                className="p-2 text-on-surface-variant hover:bg-surface-container-low rounded-full transition-colors relative"
+                className="p-2 text-on-surface-variant hover:bg-surface-container-low rounded-full transition-colors relative cursor-pointer"
               >
                 <Bell className="w-5 h-5" />
                 {unreadCount > 0 && (
@@ -400,7 +559,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               </button>
               <button
                 onClick={openSupportDialog}
-                className="p-2 text-on-surface-variant hover:bg-surface-container-low rounded-full transition-colors hidden sm:block"
+                className="p-2 text-on-surface-variant hover:bg-surface-container-low rounded-full transition-colors hidden sm:block cursor-pointer"
                 aria-label="Open support request dialog"
                 type="button"
               >
@@ -475,15 +634,15 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               className="relative flex items-center gap-3 border-l border-outline-variant pl-4 py-1"
               ref={avatarRef}
             >
-              <div className="text-right hidden md:block">
-                <p className="font-semibold text-sm text-on-surface leading-none">{userName}</p>
+              {/* <div className="text-right hidden md:block">
+                <p className="font-semibold text-sm text-on-surface leading-none">{userName.split(" ")[0]}</p>
                 <p className="text-[10px] text-slate-400 font-bold bg-slate-100 px-2.5 py-0.5 rounded-full mt-1 inline-block border border-slate-200">
                   {userRole}
                 </p>
-              </div>
+              </div> */}
               <button
                 onClick={() => setAvatarMenuOpen((v) => !v)}
-                className="w-10 h-10 rounded-full bg-primary-container text-on-primary flex items-center justify-center font-bold border-2 border-primary font-mono text-sm shadow-sm select-none hover:opacity-80 transition-opacity focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-10 h-10 rounded-full bg-primary-container cursor-pointer text-on-primary flex items-center justify-center font-bold border-2 border-primary font-mono text-sm shadow-sm select-none hover:opacity-80 transition-opacity focus:outline-none focus:ring-2 focus:ring-primary"
                 aria-label="Open profile menu"
               >
                 {userName
@@ -496,7 +655,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
               {/* Avatar popover */}
               {avatarMenuOpen && (
-                <div className="absolute right-0 top-14 w-64 bg-white border border-outline-variant rounded-xl shadow-lg z-50 overflow-hidden">
+                <div className="absolute right-0 top-12 w-64 bg-white border border-outline-variant rounded-xl shadow-lg z-50 overflow-hidden">
                   {/* Header */}
                   <div className="px-4 py-3 border-b border-slate-100 bg-slate-50">
                     <p className="font-bold text-sm text-[#1E293B] truncate">{userName}</p>
@@ -531,7 +690,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         </header>
 
         {/* Actual Dynamic Workspace */}
-        <main className="flex-1 p-5 md:p-8 max-w-[1400px] w-full mx-auto">{children}</main>
+        <main className="flex-1 min-w-0 p-5 md:p-8 max-w-[1400px] w-full mx-auto">{children}</main>
       </div>
 
       {supportOpen && (
@@ -633,7 +792,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 flex flex-col gap-1 overflow-y-auto">
+            <nav className="no-scrollbar flex-1 flex flex-col gap-1 overflow-y-auto">
               {menuItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = pathname === item.href;

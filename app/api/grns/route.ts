@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin, getUserFromAuthHeader } from "../../../lib/supabaseServer";
 import { createNotification } from "../../../lib/services/notificationService";
 import {
+  buildGrnNotificationMessage,
+  buildTransferNotificationMessage,
+} from "../../../lib/notifications/messages";
+import {
   discardRejectedParcelPhotos,
   readPhotoSubmission,
   uploadParcelPhotos,
@@ -17,47 +21,86 @@ interface AtomicGrnResult {
 function statusForRpcError(message: string): number {
   if (message.includes("not found")) return 404;
   if (message.includes("forbidden") || message.includes("does not match")) return 403;
-  if (message.includes("must be ISSUED")) return 409;
-  if (message.includes("required") || message.includes("at least one")) return 400;
+  if (message.includes("already submitted") || message.includes("must be ISSUED")) return 409;
+  if (message.includes("no unit assigned")) return 422;
+  if (
+    message.includes("required") ||
+    message.includes("at least one") ||
+    message.includes("line items do not match")
+  ) return 400;
   return 500;
 }
 
-// POST /api/grns
-// Body: multipart/form-data
-//   payload  JSON string: { transfer_request_id, date_received?, condition_notes?, items }
-//   photos   1-2 JPEG parcel photos taken with the in-app camera (required)
-export async function POST(req: Request) {
+export async function GET(req: Request) {
   try {
     const user = await getUserFromAuthHeader(req);
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-    const role = (user.user_metadata as any)?.role || "";
-    if (role !== "UNIT_STAFF") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const role = user.user_metadata?.role || "";
+    if (!["UNIT_STAFF", "BU_MANAGER", "WAREHOUSE_MANAGER", "ADMIN"].includes(role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const sbuId = user.user_metadata?.sbu_id || null;
+    const mineOnly = new URL(req.url).searchParams.get("mine") === "true";
+    let query = supabaseAdmin
+      .from("grns")
+      .select(
+        `id, transfer_request_id, received_by, date_received, condition_notes, has_variance, created_at,
+         transfer_requests!inner ( id, reference_number, sbu_id, status, sbus ( id, name, code ) ),
+         grn_line_items (
+           id, product_id, issued_quantity, quantity_received,
+           products ( id, name, sku, unit_of_measure )
+         )`,
+      )
+      .order("created_at", { ascending: false });
+
+    if (role === "UNIT_STAFF" || mineOnly) {
+      query = query.eq("received_by", user.id);
+    } else if (role === "BU_MANAGER") {
+      if (!sbuId) return NextResponse.json([], { status: 200 });
+      query = query.eq("transfer_requests.sbu_id", sbuId);
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+    return NextResponse.json(data ?? []);
+  } catch (err: unknown) {
+    console.error(err);
+    return NextResponse.json({ error: "Failed to load GRNs" }, { status: 500 });
+  }
+}
+
+export async function POST(req: Request) {
+  try {
+    const user = await getUserFromAuthHeader(req);
+    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (user.user_metadata?.role !== "UNIT_STAFF") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
     const submission = await readPhotoSubmission(req);
     if (!submission.ok) return NextResponse.json({ error: submission.error }, { status: 400 });
-
-    const { transfer_request_id, date_received, items, condition_notes } =
-      submission.payload as any;
-
-    if (!Array.isArray(items) || items.length === 0)
+    const { transfer_request_id, date_received, items, condition_notes } = submission.payload;
+    if (typeof transfer_request_id !== "string" || !transfer_request_id) {
+      return NextResponse.json({ error: "transfer_request_id is required" }, { status: 400 });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json({ error: "No items" }, { status: 400 });
+    }
 
     const photos = await uploadParcelPhotos("grn", submission.photos);
-
-    const {
-      data,
-      error: rpcError,
-      status: rpcStatus,
-    } = await supabaseAdmin.rpc("submit_grn_with_photos_atomic", {
-      p_actor_id: user.id,
-      p_transfer_request_id: transfer_request_id,
-      p_date_received: date_received ?? null,
-      p_condition_notes: condition_notes ?? null,
-      p_items: items,
-      p_photos: photos,
-    });
-
+    const { data, error: rpcError, status: rpcStatus } = await supabaseAdmin.rpc(
+      "submit_grn_with_photos_atomic",
+      {
+        p_actor_id: user.id,
+        p_transfer_request_id: transfer_request_id,
+        p_date_received: date_received ?? null,
+        p_condition_notes: condition_notes ?? null,
+        p_items: items,
+        p_photos: photos,
+      },
+    );
     if (rpcError) {
       await discardRejectedParcelPhotos(photos, rpcError, rpcStatus);
       return NextResponse.json(
@@ -67,33 +110,44 @@ export async function POST(req: Request) {
     }
 
     const result = data as AtomicGrnResult;
-    const grnId = result.grn_id;
-    const newStatus = result.status;
-
-    // notify warehouse manager on variance
     if (result.has_variance) {
+      const notes = typeof condition_notes === "string" ? condition_notes : undefined;
+      const message = await buildGrnNotificationMessage({
+        grnId: result.grn_id,
+        headline: "A goods receipt reported a variance against the issued quantity",
+        actorId: user.id,
+        actorLabel: "Received by",
+        notes,
+      });
       await createNotification({
         related_entity_id: transfer_request_id,
         type: "grn_variance",
-        message: "GRN reported a variance",
+        message,
         user_role: "WAREHOUSE_MANAGER",
         dispatchChannels: true,
+        actionUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/warehouse/queue`,
       });
-
       if (result.proposal_id) {
+        const proposalMessage = await buildTransferNotificationMessage({
+          transferId: transfer_request_id,
+          headline: "Variance proposal auto-raised from receipt — pending Finance review",
+          actorId: user.id,
+          actorLabel: "Received by",
+          notes,
+        });
         await createNotification({
           related_entity_id: result.proposal_id,
           type: "variance_proposal_submitted",
-          message: `Variance proposal auto-raised from receipt - pending Finance review`,
+          message: proposalMessage,
           user_role: "FINANCE_MANAGER",
           dispatchChannels: true,
+          actionUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/finance/queue`,
         });
       }
     }
-
-    return NextResponse.json({ grnId, status: newStatus }, { status: 201 });
-  } catch (err: any) {
+    return NextResponse.json({ grnId: result.grn_id, status: result.status }, { status: 201 });
+  } catch (err: unknown) {
     console.error(err);
-    return NextResponse.json({ error: err.message || "Internal" }, { status: 500 });
+    return NextResponse.json({ error: "GRN submission failed" }, { status: 500 });
   }
 }

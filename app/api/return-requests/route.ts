@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin, getUserFromAuthHeader } from "../../../lib/supabaseServer";
 import { createNotification } from "../../../lib/services/notificationService";
+import { buildReturnNotificationMessage } from "../../../lib/notifications/messages";
 import {
   discardRejectedParcelPhotos,
   readPhotoSubmission,
@@ -106,11 +107,19 @@ export async function POST(req: Request) {
   const returnId = created.id;
 
   // Notify BU Manager for their SBU
+  const message = await buildReturnNotificationMessage({
+    returnId,
+    headline: `Return request ${created.reference_number} requires your approval`,
+    actorId: user.id,
+    actorLabel: "Raised by",
+  });
   await createNotification({
     user_role: "BU_MANAGER",
     type: "return_request_submitted",
-    message: `Return request ${created.reference_number} requires your approval`,
+    message,
     related_entity_id: returnId,
+    dispatchChannels: true,
+    actionUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/returns/approvals`,
   });
 
   return NextResponse.json(
@@ -123,7 +132,7 @@ export async function POST(req: Request) {
  * GET /api/return-requests
  * List return requests scoped by role.
  * UNIT_STAFF / BU_MANAGER → their SBU only
- * WAREHOUSE_MANAGER / ADMIN → all
+ * WAREHOUSE_MANAGER / FINANCE_MANAGER / ADMIN → all
  * Optional ?status= filter
  */
 export async function GET(req: Request) {
@@ -131,7 +140,13 @@ export async function GET(req: Request) {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const role = (user.user_metadata as any)?.role ?? "";
-  const allowedRoles = ["UNIT_STAFF", "BU_MANAGER", "WAREHOUSE_MANAGER", "ADMIN"];
+  const allowedRoles = [
+    "UNIT_STAFF",
+    "BU_MANAGER",
+    "WAREHOUSE_MANAGER",
+    "FINANCE_MANAGER",
+    "ADMIN",
+  ];
   if (!allowedRoles.includes(role)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
@@ -146,10 +161,11 @@ export async function GET(req: Request) {
        raised_by, approved_by, approved_at, received_by, received_at,
        created_at, updated_at,
        original_transfer_request_id,
+       sbus ( id, name ),
        transfer_requests ( reference_number ),
        return_line_items (
          id, product_id, quantity_to_return, quantity_received,
-         products ( name, sku, unit_of_measure )
+         products ( name, sku, unit_of_measure, unit_cost )
        )`,
     )
     .order("created_at", { ascending: false });
@@ -162,7 +178,16 @@ export async function GET(req: Request) {
   }
 
   if (statusFilter) {
-    query = query.eq("status", statusFilter);
+    const statuses = statusFilter
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+
+    if (statuses.length > 1) {
+      query = query.in("status", statuses);
+    } else if (statuses.length === 1) {
+      query = query.eq("status", statuses[0]);
+    }
   }
 
   const { data, error } = await query;
